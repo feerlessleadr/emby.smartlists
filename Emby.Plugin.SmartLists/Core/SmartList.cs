@@ -3857,6 +3857,7 @@ namespace Emby.Plugin.SmartLists.Core
         /// User IDs from user-specific rules.
         /// </summary>
         public List<string> AdditionalUserIds { get; set; } = [];
+        public bool NeedsFavoriteActors { get; set; } = false;
 
         /// <summary>
         /// SimilarTo expressions for reference item lookup.
@@ -3939,6 +3940,10 @@ namespace Emby.Plugin.SmartLists.Core
                 // Get the extraction group for this field from the registry
                 var group = FieldRegistry.GetExtractionGroup(expr.MemberName);
                 requirements.RequiredGroups |= group;
+                if (expr.MemberName == "FavoriteActors")
+                {
+                    requirements.NeedsFavoriteActors = true;
+                }
 
                 // Handle special cases for ancestor-inherited fields (conditional on expression flags).
                 // Only add each parent group when the folded IncludeParent*Effective flag is true.

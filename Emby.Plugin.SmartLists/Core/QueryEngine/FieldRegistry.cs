@@ -301,6 +301,7 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
             // original plugin offered (arrangers, authors, ...) can never match and are not exposed.
             AddPeopleField(fields, "People", "People (All)");
             AddPeopleField(fields, "Actors", "Actors");
+            AddField(fields, "FavoriteActors", "Favourite Actors", FieldType.Boolean, FieldCategory.PeopleSubFields, BooleanOperators, ExtractionGroup.People | ExtractionGroup.UserData, isUserSpecific: true);
             AddPeopleField(fields, "ActorRoles", "Actor Roles (Character Names)");
             AddPeopleField(fields, "Directors", "Directors");
             AddPeopleField(fields, "Composers", "Composers");

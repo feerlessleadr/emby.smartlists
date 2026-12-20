@@ -39,6 +39,7 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
         public List<string> DefaultAudioLanguages { get; set; } = [];
         public List<string> People { get; set; } = [];
         public List<string> Actors { get; set; } = [];
+        public List<long> ActorIds { get; set; } = [];
         public List<string> ActorRoles { get; set; } = []; // Character/role names (e.g., "Jake Sully")
         public List<string> Directors { get; set; } = [];
         public List<string> Composers { get; set; } = [];
@@ -158,7 +159,12 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
             // If lookup fails, it means the UserId format doesn't match what was used during population
             return hasKey && value;
         }
+        public Dictionary<string, bool> FavoriteActorsByUser { get; set; } = [];
 
+        public bool GetFavoriteActorsByUser(string userId)
+        {
+            return FavoriteActorsByUser.TryGetValue(userId, out var value) && value;
+        }
         // True when ANY ancestor (season, series, album, folder, library) is a favorite for the user.
         // A missing key means false - the entry is only written when parent favorites are extracted.
         public bool GetParentIsFavoriteByUser(string userId)

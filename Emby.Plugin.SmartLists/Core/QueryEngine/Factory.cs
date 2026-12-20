@@ -175,6 +175,7 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
         // Non-flag properties
         public bool IncludeUnwatchedSeries { get; set; } = true;
         public List<string> AdditionalUserIds { get; set; } = [];
+        public bool ExtractFavoriteActors { get; set; } = false;
         public ListOrigin? Origin { get; set; } = null; // The playlist/collection being built (kept out of its own Collections/Playlists results)
         public int CollectionRecursionDepth { get; set; } = 1; // How deep to traverse nested collections (0-10, where 0 = direct members only). Note: Playlists don't support nesting, so no recursion depth for playlists.
 
@@ -188,6 +189,7 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
                 RequiredGroups = requirements.RequiredGroups,
                 IncludeUnwatchedSeries = requirements.IncludeUnwatchedSeries,
                 AdditionalUserIds = [.. requirements.AdditionalUserIds], // Defensive copy
+                ExtractFavoriteActors = requirements.NeedsFavoriteActors,
                 Origin = origin,
                 CollectionRecursionDepth = collectionDepth,
             };
@@ -2347,14 +2349,59 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
             return false;
         }
 
+        // Cache is scoped to the refresh object and released with it.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<
+            RefreshQueueServiceRefreshCache, ConcurrentDictionary<string, BaseItem[]>> _personLookups = new();
+
+        private static bool HasFavoriteActor(
+            Operand operand,
+            User user,
+            ILibraryManager libraryManager,
+            IUserDataManager? userDataManager,
+            RefreshQueueServiceRefreshCache cache,
+            ILogger? logger)
+        {
+            if (userDataManager == null) return false;
+            var lookup = _personLookups.GetValue(cache, _ => new ConcurrentDictionary<string, BaseItem[]>(StringComparer.OrdinalIgnoreCase));
+            foreach (var actorName in operand.Actors.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(actorName)) continue;
+                BaseItem[] matches;
+                try
+                {
+                    matches = lookup.GetOrAdd(actorName, name => libraryManager.GetItemList(new InternalItemsQuery
+                    {
+                        Name = name,
+                        IncludeItemTypes = [nameof(Person)],
+                        Limit = 1
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    logger?.LogWarning(ex, "Failed to resolve actor {ActorName}", actorName);
+                    continue;
+                }
+                var person = matches.OfType<Person>().FirstOrDefault(p => string.Equals(p.Name, actorName, StringComparison.OrdinalIgnoreCase));
+                if (person != null && GetCachedUserData(person, user, userDataManager, cache)?.IsFavorite == true)
+                    return true;
+            }
+            return false;
+        }
+
         /// <summary>
         /// Extracts people (actors, directors, producers, etc.) associated with the item.
         /// </summary>
-        private static void ExtractPeople(Operand operand, BaseItem baseItem, ILibraryManager libraryManager, RefreshQueueServiceRefreshCache cache, ILogger? logger)
+        private static void ExtractPeople(
+            Operand operand,
+            BaseItem baseItem,
+            ILibraryManager libraryManager,
+            RefreshQueueServiceRefreshCache cache,
+            ILogger? logger)
         {
             // Initialize all people fields
             operand.People = [];
             operand.Actors = [];
+            operand.ActorIds = [];
             operand.ActorRoles = [];
             operand.Directors = [];
             operand.Composers = [];
@@ -2385,6 +2432,7 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
             {
                 operand.People = new List<string>(cachedPeople.AllPeople);
                 operand.Actors = new List<string>(cachedPeople.Actors);
+                operand.ActorIds = new List<long>(cachedPeople.ActorIds);
                 operand.ActorRoles = new List<string>(cachedPeople.ActorRoles);
                 operand.Directors = new List<string>(cachedPeople.Directors);
                 operand.Composers = new List<string>(cachedPeople.Composers);
@@ -2432,6 +2480,7 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
 
                         operand.People = categorized.AllPeople;
                         operand.Actors = categorized.Actors;
+                        operand.ActorIds = categorized.ActorIds;
                         operand.ActorRoles = categorized.ActorRoles;
                         operand.Directors = categorized.Directors;
                         operand.Composers = categorized.Composers;
@@ -2469,6 +2518,7 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
                         {
                             AllPeople = new List<string>(operand.People),
                             Actors = new List<string>(operand.Actors),
+                            ActorIds = new List<long>(operand.ActorIds),
                             ActorRoles = new List<string>(operand.ActorRoles),
                             Directors = new List<string>(operand.Directors),
                             Composers = new List<string>(operand.Composers),
@@ -3034,7 +3084,6 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
                 operand.VideoRange = string.Empty;
                 operand.VideoRangeType = string.Empty;
             }
-
             // Extract people - only when needed for performance
             if (extractPeople)
             {
@@ -3044,6 +3093,7 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
             {
                 operand.People = [];
                 operand.Actors = [];
+                operand.ActorIds = [];
                 operand.ActorRoles = [];
                 operand.Directors = [];
                 operand.Composers = [];
@@ -3070,7 +3120,29 @@ namespace Emby.Plugin.SmartLists.Core.QueryEngine
                 operand.Translators = [];
                 logger?.LogDebug("People extraction skipped for item {Name} - not needed by rules", baseItem.Name);
             }
+            // Check favourite status of credited actors for the selected users.
+            if (options.ExtractFavoriteActors && extractPeople && userDataManager != null)
+            {
+                operand.FavoriteActorsByUser[user.Id.ToString("N")] =
+                    HasFavoriteActor(operand, user, libraryManager, userDataManager, cache, logger);
 
+                foreach (var userId in additionalUserIds ?? [])
+                {
+                    if (!Guid.TryParse(userId, out var userGuid) || userGuid == user.Id)
+                    {
+                        continue;
+                    }
+
+                    var targetUser = GetUserById(userManager, userGuid);
+                    if (targetUser == null)
+                    {
+                        continue;
+                    }
+
+                    operand.FavoriteActorsByUser[userGuid.ToString("N")] =
+                        HasFavoriteActor(operand, targetUser, libraryManager, userDataManager, cache, logger);
+                }
+            }
             // Extract collections - only when needed for performance
             if (options.ExtractCollections)
             {

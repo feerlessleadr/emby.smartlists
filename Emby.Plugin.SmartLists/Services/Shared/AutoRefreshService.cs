@@ -84,6 +84,7 @@ namespace Emby.Plugin.SmartLists.Services.Shared
         // media-type keys route it to MusicAlbum/Series/Season lists - so Audio/Episode lists that match on
         // an ancestor's favorite would never be queued. A favorite change on a folder item also reads this key.
         private const string ParentFavoriteRoute = "@ParentFavorite";
+        private const string FavoriteActorsRoute = "@FavoriteActors";
 
         private volatile bool _cacheInitialized = false;
         private readonly object _cacheInvalidationLock = new();
@@ -293,6 +294,7 @@ namespace Emby.Plugin.SmartLists.Services.Shared
                     }
 
                     var parentFavoriteTrigger = IsParentFavoriteTrigger(item, favoriteMayHaveChanged);
+                    var favoriteActorsTrigger = favoriteMayHaveChanged && item is Person;
 
                     _logger.LogDebug("Relevant user data change for item '{ItemName}' by user {UserId} - queuing for batched refresh",
                         item.Name, e.User.Id);
@@ -303,7 +305,7 @@ namespace Emby.Plugin.SmartLists.Services.Shared
                         {
                             // Use batched processing to handle bulk operations efficiently
                             // The triggeringUserId allows filtering to OnAllChanges playlists only
-                            await HandleLibraryChangeAsync(item, LibraryChangeType.Updated, triggeringUserId: e.User.Id, parentFavoriteTrigger: parentFavoriteTrigger).ConfigureAwait(false);
+                            await HandleLibraryChangeAsync(item, LibraryChangeType.Updated, triggeringUserId: e.User.Id, parentFavoriteTrigger: parentFavoriteTrigger, favoriteActorsTrigger: favoriteActorsTrigger).ConfigureAwait(false);
                         }
                         catch (Exception ex)
                         {
@@ -431,7 +433,7 @@ namespace Emby.Plugin.SmartLists.Services.Shared
             }
         }
 
-        private async Task HandleLibraryChangeAsync(BaseItem item, LibraryChangeType changeType, Guid? triggeringUserId = null, bool parentFavoriteTrigger = false)
+        private async Task HandleLibraryChangeAsync(BaseItem item, LibraryChangeType changeType, Guid? triggeringUserId = null, bool parentFavoriteTrigger = false, bool favoriteActorsTrigger = false)
         {
             try
             {
@@ -449,11 +451,11 @@ namespace Emby.Plugin.SmartLists.Services.Shared
                 }
 
                 // Find playlists that might be affected by this change
-                var affectedPlaylistIds = await GetAffectedPlaylistsAsync(item, changeType, triggeringUserId, parentFavoriteTrigger).ConfigureAwait(false);
+                var affectedPlaylistIds = await GetAffectedPlaylistsAsync(item, changeType, triggeringUserId, parentFavoriteTrigger, favoriteActorsTrigger).ConfigureAwait(false);
 
                 // Find collections that might be affected by this change
                 // Collections don't use user-specific fields, so no triggeringUserId needed
-                var affectedCollectionIds = await GetAffectedCollectionsAsync(item, changeType, parentFavoriteTrigger).ConfigureAwait(false);
+                var affectedCollectionIds = await GetAffectedCollectionsAsync(item, changeType, parentFavoriteTrigger, favoriteActorsTrigger).ConfigureAwait(false);
 
                 if (affectedPlaylistIds.Any() || affectedCollectionIds.Any())
                 {
@@ -557,7 +559,15 @@ namespace Emby.Plugin.SmartLists.Services.Shared
             }
 
             // Parent-favorite lists are also registered under ParentFavoriteRoute (media-type cache only)
-            var routeKeys = UsesParentFavorite(playlist) ? mediaTypes.Append(ParentFavoriteRoute) : mediaTypes;
+            var routeKeys = mediaTypes.AsEnumerable();
+            if (UsesParentFavorite(playlist))
+            {
+                routeKeys = routeKeys.Append(ParentFavoriteRoute);
+            }
+            if (UsesFavoriteActors(playlist))
+            {
+                routeKeys = routeKeys.Append(FavoriteActorsRoute);
+            }
             foreach (var mediaType in routeKeys)
             {
                 _mediaTypeToPlaylistsCache.AddOrUpdate(
@@ -807,7 +817,15 @@ namespace Emby.Plugin.SmartLists.Services.Shared
             }
 
             // Parent-favorite lists are also registered under ParentFavoriteRoute (media-type cache only)
-            var routeKeys = UsesParentFavorite(collection.ExpressionSets) ? mediaTypes.Append(ParentFavoriteRoute) : mediaTypes;
+            var routeKeys = mediaTypes.AsEnumerable();
+            if (UsesParentFavorite(collection.ExpressionSets))
+            {
+                routeKeys = routeKeys.Append(ParentFavoriteRoute);
+            }
+            if (UsesFavoriteActors(collection.ExpressionSets))
+            {
+                routeKeys = routeKeys.Append(FavoriteActorsRoute);
+            }
             foreach (var mediaType in routeKeys)
             {
                 _mediaTypeToCollectionsCache.AddOrUpdate(
@@ -892,19 +910,19 @@ namespace Emby.Plugin.SmartLists.Services.Shared
             }
         }
 
-        private async Task<List<string>> GetAffectedPlaylistsAsync(BaseItem item, LibraryChangeType changeType, Guid? triggeringUserId = null, bool parentFavoriteTrigger = false)
+        private async Task<List<string>> GetAffectedPlaylistsAsync(BaseItem item, LibraryChangeType changeType, Guid? triggeringUserId = null, bool parentFavoriteTrigger = false, bool favoriteActorsTrigger = false)
         {
             // Use cache for performance optimization if available
             if (_cacheInitialized)
             {
-                return await GetAffectedPlaylistsFromCacheAsync(item, changeType, triggeringUserId, parentFavoriteTrigger).ConfigureAwait(false);
+                return await GetAffectedPlaylistsFromCacheAsync(item, changeType, triggeringUserId, parentFavoriteTrigger, favoriteActorsTrigger).ConfigureAwait(false);
             }
 
             // Fallback to checking all playlists if cache not ready
-            return await GetAffectedPlaylistsFallbackAsync(item, changeType, triggeringUserId, parentFavoriteTrigger).ConfigureAwait(false);
+            return await GetAffectedPlaylistsFallbackAsync(item, changeType, triggeringUserId, parentFavoriteTrigger, favoriteActorsTrigger).ConfigureAwait(false);
         }
 
-        private async Task<List<string>> GetAffectedPlaylistsFromCacheAsync(BaseItem item, LibraryChangeType changeType, Guid? triggeringUserId = null, bool parentFavoriteTrigger = false)
+        private async Task<List<string>> GetAffectedPlaylistsFromCacheAsync(BaseItem item, LibraryChangeType changeType, Guid? triggeringUserId = null, bool parentFavoriteTrigger = false, bool favoriteActorsTrigger = false)
         {
             var affectedPlaylists = new HashSet<string>();
 
@@ -936,6 +954,12 @@ namespace Emby.Plugin.SmartLists.Services.Shared
                     {
                         affectedPlaylists.UnionWith(parentFavoritePlaylistIds.ToArray());
                     }
+
+                    if (favoriteActorsTrigger &&
+                        _mediaTypeToPlaylistsCache.TryGetValue(FavoriteActorsRoute, out var favoriteActorPlaylistIds))
+                    {
+                        affectedPlaylists.UnionWith(favoriteActorPlaylistIds.ToArray());
+                    }
                 }
 
                 // Apply filtering based on change type and auto-refresh mode
@@ -958,11 +982,11 @@ namespace Emby.Plugin.SmartLists.Services.Shared
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error using cache to determine affected playlists for item {ItemName} - falling back", item.Name);
-                return await GetAffectedPlaylistsFallbackAsync(item, changeType, triggeringUserId, parentFavoriteTrigger).ConfigureAwait(false);
+                return await GetAffectedPlaylistsFallbackAsync(item, changeType, triggeringUserId, parentFavoriteTrigger, favoriteActorsTrigger).ConfigureAwait(false);
             }
         }
 
-        private async Task<List<string>> GetAffectedPlaylistsFallbackAsync(BaseItem item, LibraryChangeType changeType, Guid? triggeringUserId = null, bool parentFavoriteTrigger = false)
+        private async Task<List<string>> GetAffectedPlaylistsFallbackAsync(BaseItem item, LibraryChangeType changeType, Guid? triggeringUserId = null, bool parentFavoriteTrigger = false, bool favoriteActorsTrigger = false)
         {
             var affectedPlaylists = new List<string>();
 
@@ -980,7 +1004,8 @@ namespace Emby.Plugin.SmartLists.Services.Shared
                         // Additional filtering: check if the item type matches the playlist's media types,
                         // or a container's user data changed and the playlist matches on parent favorites
                         if (IsItemRelevantToPlaylist(item, playlist) ||
-                            (parentFavoriteTrigger && UsesParentFavorite(playlist)))
+                            (parentFavoriteTrigger && UsesParentFavorite(playlist)) ||
+                            (favoriteActorsTrigger && UsesFavoriteActors(playlist)))
                         {
                             // User-specific filtering for UserData events (playback status changes)
                             if (triggeringUserId.HasValue && !IsUserRelevantToPlaylist(triggeringUserId.Value, playlist))
@@ -1009,19 +1034,19 @@ namespace Emby.Plugin.SmartLists.Services.Shared
             return affectedPlaylists;
         }
 
-        private async Task<List<string>> GetAffectedCollectionsAsync(BaseItem item, LibraryChangeType changeType, bool parentFavoriteTrigger = false)
+        private async Task<List<string>> GetAffectedCollectionsAsync(BaseItem item, LibraryChangeType changeType, bool parentFavoriteTrigger = false, bool favoriteActorsTrigger = false)
         {
             // Use cache for performance optimization if available
             if (_cacheInitialized)
             {
-                return await GetAffectedCollectionsFromCacheAsync(item, changeType, parentFavoriteTrigger).ConfigureAwait(false);
+                return await GetAffectedCollectionsFromCacheAsync(item, changeType, parentFavoriteTrigger, favoriteActorsTrigger).ConfigureAwait(false);
             }
 
             // Fallback to checking all collections if cache not ready
-            return await GetAffectedCollectionsFallbackAsync(item, changeType, parentFavoriteTrigger).ConfigureAwait(false);
+            return await GetAffectedCollectionsFallbackAsync(item, changeType, parentFavoriteTrigger, favoriteActorsTrigger).ConfigureAwait(false);
         }
 
-        private async Task<List<string>> GetAffectedCollectionsFromCacheAsync(BaseItem item, LibraryChangeType changeType, bool parentFavoriteTrigger = false)
+        private async Task<List<string>> GetAffectedCollectionsFromCacheAsync(BaseItem item, LibraryChangeType changeType, bool parentFavoriteTrigger = false, bool favoriteActorsTrigger = false)
         {
             var affectedCollections = new HashSet<string>();
 
@@ -1065,6 +1090,12 @@ namespace Emby.Plugin.SmartLists.Services.Shared
                     {
                         affectedCollections.UnionWith(parentFavoriteCollectionIds.ToArray());
                     }
+
+                    if (favoriteActorsTrigger &&
+                        _mediaTypeToCollectionsCache.TryGetValue(FavoriteActorsRoute, out var favoriteActorCollectionIds))
+                    {
+                        affectedCollections.UnionWith(favoriteActorCollectionIds.ToArray());
+                    }
                 }
 
                 // Apply filtering based on change type and auto-refresh mode
@@ -1078,11 +1109,11 @@ namespace Emby.Plugin.SmartLists.Services.Shared
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error using cache to determine affected collections for item {ItemName} - falling back", item.Name);
-                return await GetAffectedCollectionsFallbackAsync(item, changeType, parentFavoriteTrigger).ConfigureAwait(false);
+                return await GetAffectedCollectionsFallbackAsync(item, changeType, parentFavoriteTrigger, favoriteActorsTrigger).ConfigureAwait(false);
             }
         }
 
-        private async Task<List<string>> GetAffectedCollectionsFallbackAsync(BaseItem item, LibraryChangeType changeType, bool parentFavoriteTrigger = false)
+        private async Task<List<string>> GetAffectedCollectionsFallbackAsync(BaseItem item, LibraryChangeType changeType, bool parentFavoriteTrigger = false, bool favoriteActorsTrigger = false)
         {
             var affectedCollections = new List<string>();
 
@@ -1100,7 +1131,8 @@ namespace Emby.Plugin.SmartLists.Services.Shared
                         // Additional filtering: check if the item type matches the collection's media types,
                         // or a container's user data changed and the collection matches on parent favorites
                         if (IsItemRelevantToCollection(item, collection) ||
-                            (parentFavoriteTrigger && UsesParentFavorite(collection.ExpressionSets)))
+                            (parentFavoriteTrigger && UsesParentFavorite(collection.ExpressionSets)) ||
+                            (favoriteActorsTrigger && UsesFavoriteActors(collection.ExpressionSets)))
                         {
                             if (!string.IsNullOrEmpty(collection.Id))
                             {
@@ -1197,6 +1229,17 @@ namespace Emby.Plugin.SmartLists.Services.Shared
         private static bool UsesParentFavorite(SmartPlaylistDto playlist)
         {
             return UsesParentFavorite(playlist.ExpressionSets) || UsesParentFavorite(playlist.Bumpers?.ExpressionSets);
+        }
+
+        internal static bool UsesFavoriteActors(IEnumerable<ExpressionSet>? expressionSets)
+        {
+            return expressionSets?.Any(set => set?.Expressions?.Any(expr =>
+                expr != null && string.Equals(expr.MemberName, "FavoriteActors", StringComparison.OrdinalIgnoreCase)) == true) == true;
+        }
+
+        private static bool UsesFavoriteActors(SmartPlaylistDto playlist)
+        {
+            return UsesFavoriteActors(playlist.ExpressionSets) || UsesFavoriteActors(playlist.Bumpers?.ExpressionSets);
         }
 
         /// <summary>

@@ -1368,9 +1368,21 @@
             SmartLists.updateRegexHelp(newRuleRow);
             // Always re-render the value input on operator change for consistency
             // setValueInput is idempotent and cheap, so this simplifies maintenance
-            const fieldValue = fieldSelect.value;
+            const fieldValue = SmartLists.getEffectivePeopleRuleField(newRuleRow);
             SmartLists.setValueInput(fieldValue, valueContainer, this.value);
         }, listenerOptions);
+
+        // Rebuild controls when the People subfield changes (e.g. Actors to Favourite Actors).
+        const peopleSelect = newRuleRow.querySelector('.rule-people-select');
+        if (peopleSelect) {
+            peopleSelect.addEventListener('change', function () {
+                const actualField = SmartLists.getEffectivePeopleRuleField(newRuleRow);
+                SmartLists.updateOperatorOptions(actualField, operatorSelect);
+                SmartLists.setValueInput(actualField, valueContainer, operatorSelect.value, '');
+                SmartLists.updateUserSelectorVisibility(newRuleRow, actualField);
+                SmartLists.updateRegexHelp(newRuleRow);
+            }, listenerOptions);
+        }
 
         // Style the action buttons
         const actionButtons = newRuleRow.querySelectorAll('.rule-action-btn');
@@ -1915,7 +1927,7 @@
                 }
 
                 // Re-set value input based on current field value
-                const currentFieldValue = fieldSelect.value;
+                const currentFieldValue = SmartLists.getEffectivePeopleRuleField(ruleRow);
                 if (currentFieldValue) {
                     SmartLists.setValueInput(currentFieldValue, valueContainer, operatorSelect.value);
                     SmartLists.updateOperatorOptions(currentFieldValue, operatorSelect);
@@ -1976,9 +1988,21 @@
                     SmartLists.updateRegexHelp(ruleRow);
                     // Always re-render the value input on operator change for consistency
                     // setValueInput is idempotent and cheap, so this simplifies maintenance
-                    const fieldValue = fieldSelect.value;
+                    const fieldValue = SmartLists.getEffectivePeopleRuleField(ruleRow);
                     SmartLists.setValueInput(fieldValue, valueContainer, this.value);
                 }, listenerOptions);
+
+            // Rebuild controls when the People subfield changes (e.g. Actors to Favourite Actors).
+            const peopleSelect = ruleRow.querySelector('.rule-people-select');
+            if (peopleSelect) {
+                peopleSelect.addEventListener('change', function () {
+                    const actualField = SmartLists.getEffectivePeopleRuleField(ruleRow);
+                    SmartLists.updateOperatorOptions(actualField, operatorSelect);
+                    SmartLists.setValueInput(actualField, valueContainer, operatorSelect.value, '');
+                    SmartLists.updateUserSelectorVisibility(ruleRow, actualField);
+                    SmartLists.updateRegexHelp(ruleRow);
+                }, listenerOptions);
+            }
 
                 // Re-style action buttons
                 const actionButtons = ruleRow.querySelectorAll('.rule-action-btn');
@@ -2571,6 +2595,15 @@
         return selectedFields.length > 0 ? selectedFields : ['Genre', 'Tags'];
     };
 
+    // Resolve the actual People subfield for operator, value and user controls.
+    SmartLists.getEffectivePeopleRuleField = function (ruleRow) {
+        const fieldSelect = ruleRow.querySelector('.rule-field-select');
+        const fieldValue = fieldSelect ? fieldSelect.value : '';
+        if (fieldValue !== 'People') return fieldValue;
+        const peopleSelect = ruleRow.querySelector('.rule-people-select');
+        return peopleSelect && peopleSelect.value ? peopleSelect.value : 'People';
+    };
+
     SmartLists.updatePeopleOptionsVisibility = function (ruleRow, fieldValue) {
         const isPeopleField = fieldValue === 'People';
         const peopleOptionsDiv = ruleRow.querySelector('.rule-people-options');
@@ -2604,7 +2637,7 @@
     // Returns a map where keys are people field names and values are 'People' (indicating they're people fields)
     SmartLists.getPeopleFieldMap = function () {
         return {
-            'People': 'People', 'Actors': 'People', 'ActorRoles': 'People', 'Directors': 'People', 'Composers': 'People',
+            'People': 'People', 'Actors': 'People', 'FavoriteActors': 'People', 'ActorRoles': 'People', 'Directors': 'People', 'Composers': 'People',
             'Writers': 'People', 'GuestStars': 'People', 'Producers': 'People', 'Conductors': 'People',
             'Lyricists': 'People', 'Arrangers': 'People', 'SoundEngineers': 'People', 'Mixers': 'People',
             'Remixers': 'People', 'Creators': 'People', 'PersonArtists': 'People', 'PersonAlbumArtists': 'People',
